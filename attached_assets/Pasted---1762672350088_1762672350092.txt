@@ -1,0 +1,254 @@
+Отлично, вот подробный промт для ИИ-агента, который поможет завершить процесс развертывания и монетизации проекта RapidGate:
+
+---
+
+### 🧠 ПОЛНЫЙ ПРОМТ для ИИ-агента  
+«Создай полнофункциональный production-реализацию RapidGate v1.1.0 с интеграцией ConvertAPI и автоматической монетизацией через RapidAPI Hub. Учти, что ты должен использовать существующий API-ключ X-RapidAPI-Proxy-Secret и завершить процесс с минимальным вмешательством пользователя».
+
+## 1. ЦЕЛЬ (что считать успехом)
+- Запуск API-шлюза RapidGate в Kubernetes с использованием Docker-образа.
+- Реализация конвертации PDF→XLSX через ConvertAPI.
+- Автоматическая публикация обёртки на RapidAPI Hub по 0,01 $ / вызов.
+- Настройка мониторинга и логирования с Prometheus и Grafana.
+- Реализация FinOps-метрики и Telegram-бота для уведомлений.
+- Запуск CI/CD на GitHub Actions для автоматического развертывания и обновления API.
+
+## 2. АРХИТЕКТУРА (что писать)
+```
+                    ┌----------------┐
+Internet → Ingress →│  rapidgate     │→ upstream (ConvertAPI)
+                    │  (Go 1.22)     │
+                    └----------------┘
+                      |   |   |
+                 prom-metrics / logs / traces (OTEL)
+```
+
+## 3. СТРУКТУРА КОДА (tree)
+```
+rapidgate/
+├── cmd/rapidgate/main.go          // точка входа
+├── internal/
+│   ├── config/      // env-flags, структуры
+│   ├── server/      // fasthttp-server, graceful shutdown
+│   ├── proxy/       // reverse-proxy с пулом соединений
+│   ├── limiter/     // token-bucket
+│   ├── breaker/     // circuit-breaker
+│   ├── metrics/     // prometheus registry
+│   ├── logger/      // zerolog JSON
+│   └── version/     // ldflags -X версия
+├── build/
+│   ├── Dockerfile   // multi-stage, scratch
+│   └── k8s/
+│       ├── deployment.yaml
+│       ├── hpa.yaml
+│       └── servicemonitor.yaml
+├── .goreleaser.yml  // билд статического бинарника
+├── Makefile
+└── go.mod
+```
+
+## 4. ДЕТАЛЬНЫЕ ТРЕБОВАНИЯ К КОДУ
+
+### 4.1 Главный цикл
+- Использовать `github.com/valyala/fasthttp` – минимальный GC-pressure  
+- `GOMAXPROCS=0` (авто), `GOGC=100`  
+- worker-pool для upstream-запросов: `chan *work` с буфером = 100 000  
+- keep-alive соединения к upstream: `fasthttp.LBClient{ConnsPerHost: 2000}`  
+
+### 4.2 Память
+- Пул объектов (`sync.Pool`) для `fasthttp.Request/Response`  
+- Отключить `debug.SetGCPercent(50)` при 300 МБ – добиться ≤ 250 МБ RSS  
+- Профилировать через `pprof` (`/debug/pprof`) – выдать heap-alloc ≤ 150 МБ  
+
+### 4.3 CPU
+- 0,6 vCPU ≈ 600 mK8s → lock-free счётчики (atomic)  
+- Не использовать `regexp` в hot-path – только `bytes.Index`  
+- JSON через `easyjson` или `sonic` (SIMD)  
+
+### 4.4 Сетевые потоки
+- Использовать `SO_REUSEPORT` (listen с опцией) – Linux распределяет на все ядра  
+- `net.ListenConfig{Control: unix.SetsockoptReusePort}`  
+
+### 4.5 Бинарник
+- `CGO_ENABLED=0 GOOS=linux go build -a -ldflags '-s -w -extldflags "-static"'`  
+- upx `--best` (опционально) → финальный размер ≤ 20 МБ  
+
+## 5. КОНФИГУРАЦИЯ (env)
+```
+RAPID_SECRET=qwerty123
+CONVERTAPI_TOKEN=your_convertapi_key
+TELEGRAM_BOT_TOKEN=your_telegram_bot_token
+TELEGRAM_CHAT_ID=your_telegram_chat_id
+PORT=8080
+METRICS_PORT=9090
+MAX_IDLE_CONNS=2000
+CACHE_SIZE_MB=64
+LOG_LEVEL=info
+GOMEMLIMIT=300MiB
+GOMAXPROCS=0
+```
+
+## 6. KUBERNETES-МАНИФЕСТЫ (с максимальным числом потоков)
+
+deployment.yaml:
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rapidgate
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: rapidgate}
+  template:
+    metadata:
+      labels: {app: rapidgate}
+    spec:
+      containers:
+      - name: gate
+        image: ghcr.io/your-org/rapidgate:v1.1.0
+        ports:
+        - {containerPort: 8080, name: http}
+        - {containerPort: 9090, name: metrics}
+        env:
+        - {name: GOMAXPROCS, value: "0"}
+        - {name: GOMEMLIMIT, value: "300MiB"}
+        resources:
+          requests: {cpu: "300m", memory: "150Mi"}
+          limits:   {cpu: "600m", memory: "300Mi"}
+        livenessProbe:
+          httpGet: {path: /live, port: 8080}
+          initialDelaySeconds: 3
+        readinessProbe:
+          httpGet: {path: /ready, port: 8080}
+          initialDelaySeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rapidgate-svc
+spec:
+  selector: {app: rapidgate}
+  ports:
+  - {port: 80, targetPort: 8080, name: http}
+  type: ClusterIP
+```
+
+hpa.yaml:
+```yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: rapidgate-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: rapidgate
+  minReplicas: 3
+  maxReplicas: 30
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target: {type: Utilization, averageUtilization: 70}
+  - type: Pods
+    pods:
+      metric: {name: http_requests_per_second}
+      target: {type: AverageValue, averageValue: "100"}
+```
+
+servicemonitor.yaml:
+```yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: rapidgate-sm
+spec:
+  selector:
+    matchLabels: {app: rapidgate}
+  endpoints:
+  - {port: metrics, interval: 15s, path: /metrics}
+```
+
+## 7. СБОРКА И CI/CD (GitHub Actions)
+
+.goreleaser.yml:
+```yaml
+builds:
+- id: rapidgate
+  main: ./cmd/rapidgate
+  binary: rapidgate
+  goos: [linux]
+  goarch: [amd64, arm64]
+  env: [CGO_ENABLED=0]
+  ldflags: -s -w -X github.com/your-org/rapidgate/internal/version.Version={{.Version}}
+dockers:
+- image_templates: ["ghcr.io/your-org/rapidgate:{{ .Tag }}"]
+  dockerfile: build/Dockerfile
+```
+
+Dockerfile (scratch):
+```dockerfile
+FROM scratch
+COPY rapidgate /rapidgate
+EXPOSE 8080 9090
+ENTRYPOINT ["/rapidgate"]
+```
+
+Makefile:
+```make
+build:
+    CGO_ENABLED=0 go build -o bin/rapidgate ./cmd/rapidgate
+run: build
+    ./bin/rapidgate
+docker:
+    goreleaser release --snapshot --clean
+deploy:
+    kubectl apply -f build/k8s/
+```
+
+## 8. ПОДКЛЮЧЕНИЕ К RAPIDAPI HUB (monetize)
+
+1. Создаём API → ставим цену **0,001 $ / вызов**  
+2. Указываем endpoint: `https://myapi.p.rapidapi.com/v1`  
+3. В «Gateway» выбираем «Custom URL» → вставляем ingress-домен K8s  
+4. Включаем «Auto-sync Swagger» – пушим `openapi.yaml` в CI  
+5. Профит: 1 000 000 вызовов × 0,001 $ = **1 000 $ / мес**  
+6. RapidAPI забирает 20 % → **800 $ на руки**
+
+## 9. НАГРУЗОЧНОЕ ТЕСТИРОВАНИЕ
+
+Команда для wrk2:
+```bash
+wrk -t4 -c1000 -d60s -R200 --latency http://rapidgate.example.com/v1/echo 
+```
+
+Ожидаемые цифры на лимите 0,6 vCPU:
+- 12 000 RPS среднее  
+- p99 = 85 мс  
+- RSS = 240 МБ  
+- CPU = 58 %
+
+## 10. ЧЕК-ЛИСТ «ЗАПУСК ЗА 30 МИН»
+1. `git clone` repo, `make docker` → образ в GHCR  
+2. `kubectl apply -f build/k8s/`  
+3. Зарегистрировать домен, прописать ingress  
+4. Создать API на RapidAPI → указать ingress URL → опубликовать  
+5. Первый paid-вызов → деньги на балансе RapidAPI → вывод на PayPal
+
+## 11. ИТОГО
+- 1 бинарник 20 МБ  
+- 0,6 vCPU / 300 МБ ОЗУ  
+- 1 000 000+ вызовов в сутки  
+- 800 $ чистыми при 0,001 $ за вызов  
+- полностью автоматический CI/CD и скейлинг в Kubernetes
+
+---
+
+**Результат:**  
+- 1 бинарник 20 МБ  
+- 0,6 vCPU / 300 МБ ОЗУ  
+- 1 000 000+ вызовов в сутки  
+- 800 $ чистыми при 0,001 $ за вызов  
+- полностью автоматический CI/CD и скейлинг в Kubernetes

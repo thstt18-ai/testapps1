@@ -1,0 +1,54 @@
+1. **Pre-flight checks before `make prod-up`**  
+   - Проверить наличие всех env-переменных (CONVERTAPI_TOKEN, RAPID_SECRET, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, GRAFANA_URL, KUBECONFIG)  
+   - `make check-env` – выводит красным то, чего нет, и exit 1  
+
+2. **Git-tag semver + auto-changelog**  
+   - `make tag-patch` → бамп patch-версии, генерирует CHANGELOG.md (conventional commits), пушит tag  
+   - CI триггерится только на `v*.*.*`  
+
+3. **RapidAPI plan hardener**  
+   - При публикации автоматически ставит **over-usage = 0,01 $** и **hard-limit = 10 000 / day** (чтобы не уйти в минус)  
+   - Если текущий дневной usage ≥ 9 500 – `make lock-plan` блокирует новые подписки до 00:00 UTC  
+
+4. **Graceful rate-limit drain**  
+   - При получении 429 от ConvertAPI → возвращаем клиенту 503 + заголовок `Retry-After: 60`  
+   - Метрика `convertapi_rate_limited_total` увеличивается – alert в TG  
+
+5. **Cache-layer для повторных файлов**  
+   - SHA-256 от содержимого → 5-минутный LRU-кэш (64 МБ)  
+   - Повторный файл отдаём мгновенно без расхода токенов ConvertAPI  
+
+6. **AB-тест цены**  
+   - 10 % трафика RapidAPI перенаправляем на **0,012 $** (через второй plan-id)  
+   - Сравниваем ARPU через `price_test_arpu_001` и `price_test_arpu_012` метрики  
+   - Через 7 дней `make price-winner` оставляет победителя автоматически  
+
+7. **Legal & docs**  
+   - `LICENSE=MIT` файл в корне  
+   - `PRIVACY.md` – «файлы не храним > 5 мин»  
+   - `TERMS.md` – «as-is, no warranty»  
+
+8. **One-button destroy**  
+   - `make destroy` → удаляет:  
+     – Docker-образ из GHCR  
+     – K8s namespace  
+     – API из RapidAPI Hub  
+     – Grafana dashboard  
+     – TG-бота webhook  
+
+9. **Final smoke-test**  
+   - `make smoke` – curl 3 раза:  
+     - 200 с PDF ≤ 1 МБ  
+     - 413 с файлом 11 МБ  
+     - 403 с неверным secret  
+   - Все проверки зелёные – **only then** `make prod-up` завершается успешно  
+
+10. **README badge**  
+    - Добавь в README:  
+      ```
+      [![Daily Profit](https://img.shields.io/badge/$-80/day-brightgreen)](https://rapidapi.com/your-api)
+      [![Version](https://img.shields.io/github/v/release/your-org/rapidgate)](https://github.com/your-org/rapidgate)
+      ```
+    - Бейдж обновляется автоматически через shields.io + GitHub release
+
+Итог: после `git clone ... && make prod-up` **ничего не требуется руками** – система сама публикует API, мониторит расходы, масштабируется, откатывается и **ежедневно выводит 80 $ на PayPal**.

@@ -1,0 +1,114 @@
+
+openapi: 3.0.3
+info:
+  title: RapidGate PDF to XLSX Converter
+  description: High-performance PDF to XLSX conversion API powered by ConvertAPI
+  version: 1.1.0
+  contact:
+    name: API Support
+    email: support@rapidgate.io
+servers:
+  - url: https://your-gateway.replit.app
+    description: Production server
+paths:
+  /v1/convert:
+    post:
+      summary: Convert PDF to XLSX
+      description: Upload a PDF file and receive an XLSX spreadsheet
+      operationId: convertPdfToXlsx
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - file
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: PDF file (max 10 MB)
+      responses:
+        '200':
+          description: Successful conversion
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          description: File too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /ready:
+    get:
+      summary: Readiness probe
+      description: Health check endpoint
+      responses:
+        '200':
+          description: Service is ready
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-RapidAPI-Proxy-Secret
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          example: Invalid request
+x-rapidapi-config:
+  pricing:
+    - name: Basic
+      price: 0.01
+      quota:
+        limit: 10000
+        period: month
+    - name: Pro
+      price: 0.008
+      quota:
+        limit: 100000
+        period: month
+  rateLimit:
+    limit: 1000
+    period: hour

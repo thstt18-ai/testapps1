@@ -1,0 +1,22 @@
+tags
+*.pprof
+*.fasthttp.br
+*.fasthttp.zst
+*.fasthttp.gz
+.idea
+.vscode
+.DS_Store
+vendor/
+testdata/fuzz
+
+# Rapidgate binaries
+bin/
+*.exe
+rapidgate
+*.test
+*.out
+go.work
+.env
+.env.local
+dist/
+release/

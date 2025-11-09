@@ -1,0 +1,60 @@
+Ниже – готовый промт-шаблон для ИИ-агента:  
+«Сгенерируй production-Go код шлюза `rapidgate`, который проксирует **ConvertAPI PDF→XLSX**, живёт в 0,6 vCPU / 300 МБ, и зарабатывает 0,008 $ за вызов на 10 000 Basic-запросов».
+
+---
+
+### 🧠 ПРОМТ (вставляй целиком)
+
+```
+Ты – senior Go-разработчик.  
+Создай минимальный high-performance reverse-proxy (fasthttp) который:
+
+1. Принимает POST /v1/convert  
+   - Content-Type: multipart/form-data  
+   - Form-field «file» – PDF ≤ 10 МБ  
+   - Form-field «secret» – должен совпадать с env RAPID_SECRET  
+
+2. Проксирует файл в ConvertAPI v2  
+   - URL: https://v2.convertapi.com/convert/pdf/to/xlsx  
+   - Auth: Authorization: Bearer ${CONVERTAPI_TOKEN}  
+   - Timeout: 30 s  
+
+3. Возвращает клиенту:  
+   - 200 + тело XLSX (application/vnd.openxmlformats-officedocument.spreadsheetml.sheet)  
+   - либо 4xx/5xx + JSON {"error":"..."}
+
+4. Ограничения:  
+   - память ≤ 300 МБ (stream file, не грузи целиком)  
+   - CPU 0,6 vCPU – используй fasthttp, sync.Pool, zero-allocation  
+   - бинарник static, CGO=0, ≤ 20 МБ  
+
+5. Метрики:  
+   - prometheus /metrics – counter convertapi_requests_total{status}  
+   - latency histogram convertapi_duration_seconds  
+
+6. Логи: zerolog JSON, поля: time, level, method, path, status, bytes, duration  
+
+7. Graceful shutdown: SIGTERM → ждём 5 s, потом выход  
+
+8. Конфигурация через env:  
+   PORT=8080  
+   METRICS_PORT=9090  
+   RAPID_SECRET=qwerty123  
+   CONVERTAPI_TOKEN=your_production_token  
+   MAX_BODY_SIZE=10485760   // 10 МБ  
+
+9. Структура:  
+cmd/rapidgate/main.go  
+internal/server/server.go  
+internal/proxy/convertapi.go  
+internal/metrics/metrics.go  
+internal/logger/logger.go  
+
+10. Dockerfile multi-stage → scratch образ, ENTRYPOINT ["/rapidgate"]  
+
+11. Должен выдерживать 10 000 конвертаций/сутки (≈ 3-4 RPS среднее, пик 50 RPS)  
+
+12. Зарабатываем: каждый вызов стоит для клиента 0,01 $ (RapidAPI), тебе 0,008 $ → 80 $/день при лимите 10 000  
+
+Ответь структурированным Go-кодом + Makefile + Dockerfile. Без лишних слов.
+```
